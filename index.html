@@ -346,9 +346,9 @@ const COLS = {
   cat: ['categoria de producto', 'producto/categoria de producto', 'categoria del producto', 'categoria', 'product category'],
   cost: ['costo', 'coste', 'standard price', 'standard_price', 'producto/costo', 'precio de coste'],
   uom: ['unidad de medida', 'udm', 'producto/unidad de medida', 'unidad'],
-  loc: ['nombre completo de ubicacion', 'ubicacion completa', 'ubicacion', 'complete name', 'complete_name', 'location', 'nombre completo'],
+  loc: ['nombre completo de ubicacion', 'ubicacion completa', 'ubicacion', 'lugar', 'complete name', 'complete_name', 'location', 'nombre completo'],
   short: ['nombre de ubicacion'],
-  qty: ['cantidad', 'cantidad a mano', 'a la mano', 'quantity', 'cantidad disponible', 'existencias', 'en stock', 'cantidad en stock'],
+  qty: ['cantidad', 'cantidad inventariada', 'cantidad a mano', 'a la mano', 'quantity', 'cantidad disponible', 'existencias', 'en stock', 'cantidad en stock'],
   type: ['tipo de ubicacion', 'usage', 'tipo']
 };
 function findCol(h, list) { for (const c of list) { const i = h.indexOf(c); if (i >= 0) return i; } return -1; }
