@@ -153,6 +153,7 @@ details summary{cursor:pointer;color:var(--pri);font-weight:600}
   <div class="card">
     <h2>Descargas</h2>
     <label class="row mut" style="gap:6px;margin-bottom:8px"><input type="checkbox" id="chkZeros" checked> En ubicaciones <b>cerradas</b>, poner 0 a lo que el sistema tiene y no se contó</label>
+    <label class="row mut" style="gap:6px;margin-bottom:8px"><input type="checkbox" id="chkZeroOther" checked> Si un producto se contó en una ubicación nueva, poner en 0 su stock del sistema en las <b>otras</b> ubicaciones (mueve el stock sin crear diferencia)</label>
     <div class="row">
       <button class="pri grow" id="dlOdoo">⬇ Ajuste para Odoo (.xlsx)</button>
       <button class="grow" id="dlOdooCsv">.csv</button>
@@ -250,7 +251,7 @@ const S = {
   products: [], quants: [], locs: [], events: [],
   pByKey: new Map(), bySku: new Map(), byBc: new Map(), extraBc: new Map(), search: [],
   qMap: new Map(), qByProd: new Map(), locByCode: new Map(), locByName: new Map(),
-  opt: {counter: '', op: 'contar', uno: true, asg: false, zeros: true, locIn: 'AC-01/Stock', lastBackup: 0, sinceBackup: 0},
+  opt: {counter: '', op: 'contar', uno: true, asg: false, zeros: true, zeroOther: true, locIn: 'AC-01/Stock', lastBackup: 0, sinceBackup: 0},
   curLoc: '', lastKey: '', busy: false, D: null
 };
 let seq = 0;
@@ -264,9 +265,12 @@ function buildIndex() {
     S.search.push({p, h: norm(p.sku + ' ' + p.name + ' ' + p.bc.join(' ') + ' ' + p.cat)});
   }
   S.qMap = new Map(); S.qByProd = new Map();
+  S.qLocs = new Map();
   for (const q of S.quants) {
     S.qMap.set(q.key + SEP + q.loc, (S.qMap.get(q.key + SEP + q.loc) || 0) + q.qty);
     S.qByProd.set(q.key, (S.qByProd.get(q.key) || 0) + q.qty);
+    if (!S.qLocs.has(q.key)) S.qLocs.set(q.key, []);
+    S.qLocs.get(q.key).push({loc: q.loc, qty: q.qty});
   }
   const seen = new Set(S.locs.map(l => l.name));
   for (const q of S.quants) if (!seen.has(q.loc)) { seen.add(q.loc); S.locs.push({name: q.loc, short: q.loc.split('/').pop(), bc: '', internal: true}); }
@@ -611,6 +615,8 @@ function renderContar() {
     if (p.nf) tags += '<span class="tag err">no está en maestro</span>';
     if (a) tags += a.l === l ? '<span class="tag ok">ubicación fija: aquí</span>' : '<span class="tag warn">ubicación fija: ' + esc(a.l.split('/').slice(-2).join('/')) + '</span>';
     if (S.qMap.size) tags += '<span class="tag mut">sistema aquí: ' + fmtN(sysHere) + ' · total: ' + fmtN(sysTot) + '</span>';
+    if (S.qMap.size && sysTot > 0 && sysHere === 0) tags += '<span class="tag warn">el sistema lo tiene en: ' + esc((S.qLocs.get(p.key) || []).filter(x => x.qty > 0).slice(0, 3).map(x => x.loc.split('/').slice(-2).join('/') + ' (' + fmtN(x.qty) + ')').join(', ')) + '</span>';
+    if (S.qMap.size && sysTot === 0 && !p.nf) tags += '<span class="tag err">sin stock en el sistema</span>';
     lc.innerHTML = '<div class="card prod"><div class="row"><div class="grow"><div class="nm">' + esc(p.name) + '</div><div class="meta">' + esc(prodLabel(p)) + (p.cat ? ' · ' + esc(p.cat) : '') + (p.uom ? ' · ' + esc(p.uom) : '') + '</div><div style="margin-top:6px">' + tags + '</div></div><div style="text-align:center"><div class="mut">contado aquí</div><div class="big">' + fmtN(mine) + '</div></div></div>' +
       (S.opt.op === 'contar' ? '<div class="row" style="margin-top:10px"><button class="qtybtn" data-q="-1">−1</button><button class="qtybtn" data-q="1">+1</button><button class="qtybtn" data-q="10">+10</button><button class="grow" data-q="set">Cantidad exacta…</button><button class="dng" data-q="del">Quitar</button></div>' : '<div class="row" style="margin-top:10px"><button class="grow" data-q="uasg">Quitar ubicación fija</button></div>') + '</div>';
     lc.querySelectorAll('[data-q]').forEach(b => b.onclick = () => lastAction(b.dataset.q));
@@ -667,7 +673,7 @@ function renderExport() {
   let nf = 0; for (const r of D.pl.values()) if (r.p.startsWith('NF:')) nf++;
   $('#sumKv').innerHTML = [['Contadores', [...D.by.keys()].join(', ') || '—'], ['Líneas producto/ubicación', fmtN(D.pl.size)], ['Unidades contadas', fmtN(D.units)], ['Ubicaciones cerradas', closed + ' de ' + intLocs], ['Conflictos sin resolver', D.conflicts], ['Códigos no encontrados', nf], ['Productos con ubicación fija', D.asg.size]].map(([a, b]) => '<div>' + a + '</div><div>' + esc(b) + '</div>').join('');
   $('#counterTable').innerHTML = D.by.size ? '<table><tr><th>Contador</th><th class="n">Movimientos</th><th class="n">Unidades</th></tr>' + [...D.by].map(([n, v]) => '<tr><td>' + esc(n) + '</td><td class="n">' + v.events + '</td><td class="n">' + fmtN(v.units) + '</td></tr>').join('') + '</table>' : '';
-  $('#chkZeros').checked = S.opt.zeros;
+  $('#chkZeros').checked = S.opt.zeros; $('#chkZeroOther').checked = S.opt.zeroOther;
 }
 function showView(v) {
   $$('.view').forEach(x => x.classList.toggle('on', x.id === 'v-' + v));
@@ -686,12 +692,16 @@ function adjustRows() {
     const p = getProd(r.p); if (!p.sku) issues.sinSku++;
     rows.push({loc: r.l, prod: prodLabel(p), qty: r.total, p, zero: false});
   }
-  if (S.opt.zeros) {
-    for (const q of S.quants) {
-      if (!D.closed.has(q.loc) || q.qty <= 0) continue;
-      if (D.pl.has(q.key + SEP + q.loc)) continue;
-      const p = getProd(q.key); rows.push({loc: q.loc, prod: prodLabel(p), qty: 0, p, zero: true});
-    }
+  const counted = new Set(); for (const r of D.pl.values()) if (!r.p.startsWith('NF:')) counted.add(r.p);
+  const zset = new Set();
+  for (const q of S.quants) {
+    if (q.qty <= 0 || D.pl.has(q.key + SEP + q.loc)) continue;
+    const k = q.key + SEP + q.loc; if (zset.has(k)) continue;
+    let why = '';
+    if (S.opt.zeros && D.closed.has(q.loc)) why = 'cero por cierre de ubicación';
+    else if (S.opt.zeroOther && counted.has(q.key)) why = 'cero: el producto se contó en otra ubicación';
+    if (!why) continue;
+    zset.add(k); const p = getProd(q.key); rows.push({loc: q.loc, prod: prodLabel(p), qty: 0, p, zero: true, why});
   }
   rows.sort((a, b) => a.loc.localeCompare(b.loc, 'es', {numeric: true}) || a.prod.localeCompare(b.prod));
   return {rows, issues};
@@ -703,7 +713,7 @@ function dlOdoo(csv) {
   if (csv) download(nm + '.csv', new Blob(['\uFEFF' + aoa.map(r => r.map(c => '"' + String(c).replace(/"/g, '""') + '"').join(',')).join('\r\n')], {type: 'text/csv'}));
   else {
     const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, sheet(aoa, [38, 34, 16]), 'Ajuste');
-    XLSX.utils.book_append_sheet(wb, sheet([['Archivo para Inventario → Operaciones → Inventario físico → Importar registros'], ['Columnas: location_id (Ubicación), product_id (Producto, por Referencia Interna), inventory_quantity (Cantidad contada)'], ['Importar NO aplica el ajuste: solo llena "Cantidad contada". El balance cambia al pulsar Aplicar.'], ['Líneas: ' + rows.length + ' (de las cuales con cantidad 0 por cierre de ubicación: ' + rows.filter(r => r.zero).length + ')'], ['Productos sin Referencia Interna (revisar): ' + issues.sinSku], ['Códigos no encontrados (excluidos): ' + issues.nf]], [110]), 'LEEME');
+    XLSX.utils.book_append_sheet(wb, sheet([['Archivo para Inventario → Operaciones → Inventario físico → Importar registros'], ['Columnas: location_id (Ubicación), product_id (Producto, por Referencia Interna), inventory_quantity (Cantidad contada)'], ['Importar NO aplica el ajuste: solo llena "Cantidad contada". El balance cambia al pulsar Aplicar.'], ['Líneas: ' + rows.length + ' (de las cuales con cantidad 0 para mover/cerrar: ' + rows.filter(r => r.zero).length + ')'], ['Productos sin Referencia Interna (revisar): ' + issues.sinSku], ['Códigos no encontrados (excluidos): ' + issues.nf]], [110]), 'LEEME');
     download(nm + '.xlsx', xlsxBlob(wb));
   }
   toast('Archivo generado (' + rows.length + ' líneas)', 'ok');
@@ -718,22 +728,36 @@ function dlRules() {
 }
 function dlReport() {
   const D = S.D; if (!D.pl.size) return toast('No hay conteos para exportar', 'err');
-  const {rows} = adjustRows(), diff = [], valDiff = {pos: 0, neg: 0};
+  const {rows} = adjustRows(), short = l => l.split('/').slice(-2).join('/');
+  const counted = new Set(); for (const r of D.pl.values()) if (!r.p.startsWith('NF:')) counted.add(r.p);
+  const prod = new Map();
   for (const r of rows) {
-    const sys = S.qMap.get(r.p.key + SEP + r.loc) || 0, d = r.qty - sys, v = d * (r.p.cost || 0);
-    if (d > 0) valDiff.pos += v; else valDiff.neg += v;
-    const pl = D.pl.get(r.p.key + SEP + r.loc);
-    diff.push([r.p.sku, r.p.name, r.p.cat, r.loc, sys, r.qty, d, r.p.cost || 0, v, pl && pl.conflict ? (pl.resolved ? 'resuelto' : 'CONFLICTO') : '', r.zero ? 'cero por cierre' : '']);
+    if (!counted.has(r.p.key)) continue;
+    let o = prod.get(r.p.key); if (!o) { o = {p: r.p, cnt: 0, where: []}; prod.set(r.p.key, o); }
+    o.cnt += r.qty; if (r.qty > 0) o.where.push(short(r.loc) + ': ' + fmtN(r.qty));
   }
-  diff.sort((a, b) => Math.abs(b[8]) - Math.abs(a[8]));
-  const hdr = ['Referencia', 'Producto', 'Categoría', 'Ubicación', 'Sistema', 'Contado', 'Diferencia', 'Costo unit.', 'Valor diferencia', 'Conflicto', 'Nota'];
+  const pdiff = [], tot = {pos: 0, neg: 0}, cntT = new Map();
+  for (const o of prod.values()) {
+    const sys = S.qByProd.get(o.p.key) || 0, d = o.cnt - sys, v = d * (o.p.cost || 0);
+    if (d > 0) tot.pos += v; else tot.neg += v;
+    const was = (S.qLocs.get(o.p.key) || []).filter(x => x.qty > 0).map(x => short(x.loc) + ': ' + fmtN(x.qty)).join(' | ');
+    pdiff.push([o.p.sku, o.p.name, o.p.cat, sys, o.cnt, d, o.p.cost || 0, v, was || '(sin stock en el sistema)', o.where.join(' | ')]);
+    cntT.set(o.p.key, [sys, o.cnt]);
+  }
+  pdiff.sort((a, b) => Math.abs(b[7]) - Math.abs(a[7]));
   const wb = XLSX.utils.book_new();
-  const catSum = new Map(); for (const r of diff) { const c = r[2] || '(sin categoría)'; const o = catSum.get(c) || [0, 0, 0]; o[0]++; if (r[6] !== 0) o[1]++; o[2] += r[8]; catSum.set(c, o); }
-  XLSX.utils.book_append_sheet(wb, sheet([['Resumen del conteo'], ['Generado', new Date().toLocaleString('es-PE')], ['Líneas comparadas', diff.length], ['Líneas con diferencia', diff.filter(r => r[6] !== 0).length], ['Valor sobrantes (+)', valDiff.pos], ['Valor faltantes (−)', valDiff.neg], ['Valor neto', valDiff.pos + valDiff.neg], [], ['Categoría', 'Líneas', 'Con diferencia', 'Valor neto']].concat([...catSum].sort((a, b) => Math.abs(b[1][2]) - Math.abs(a[1][2])).map(([c, v]) => [c, v[0], v[1], v[2]])), [34, 16, 16, 16]), 'Resumen');
-  XLSX.utils.book_append_sheet(wb, sheet([hdr].concat(diff), [20, 46, 22, 32, 10, 10, 11, 11, 15, 12, 16]), 'Diferencias');
-  const nc = []; for (const q of S.quants) if (q.qty > 0 && !D.pl.has(q.key + SEP + q.loc) && !D.closed.has(q.loc)) { const p = getProd(q.key); nc.push([p.sku, p.name, p.cat, q.loc, q.qty, q.qty * (p.cost || 0)]); }
+  const catSum = new Map(); for (const r of pdiff) { const c = r[2] || '(sin categoría)'; const o = catSum.get(c) || [0, 0, 0]; o[0]++; if (r[5] !== 0) o[1]++; o[2] += r[7]; catSum.set(c, o); }
+  XLSX.utils.book_append_sheet(wb, sheet([['Resumen del conteo'], ['Generado', new Date().toLocaleString('es-PE')], ['La diferencia se calcula POR PRODUCTO (todas las ubicaciones juntas): mover stock entre ubicaciones no es una diferencia de inventario.'], ['Productos comparados', pdiff.length], ['Productos con diferencia', pdiff.filter(r => r[5] !== 0).length], ['Valor sobrantes (+)', tot.pos], ['Valor faltantes (−)', tot.neg], ['Valor neto', tot.pos + tot.neg], [], ['Categoría', 'Productos', 'Con diferencia', 'Valor neto']].concat([...catSum].sort((a, b) => Math.abs(b[1][2]) - Math.abs(a[1][2])).map(([c, v]) => [c, v[0], v[1], v[2]])), [34, 16, 16, 16]), 'Resumen');
+  XLSX.utils.book_append_sheet(wb, sheet([['Referencia', 'Producto', 'Categoría', 'Sistema total', 'Contado total', 'Diferencia', 'Costo unit.', 'Valor diferencia', 'Dónde estaba en el sistema', 'Dónde se contó']].concat(pdiff), [20, 46, 22, 13, 13, 11, 11, 15, 44, 44]), 'Diferencias por producto');
+  const det = [];
+  for (const r of rows) {
+    const t = cntT.get(r.p.key), pl = D.pl.get(r.p.key + SEP + r.loc);
+    det.push([r.p.sku, r.p.name, r.p.cat, r.loc, S.qMap.get(r.p.key + SEP + r.loc) || 0, r.qty, r.qty - (S.qMap.get(r.p.key + SEP + r.loc) || 0), t ? t[0] : '', t ? t[1] : '', pl && pl.conflict ? (pl.resolved ? 'resuelto' : 'CONFLICTO') : '', r.why || '']);
+  }
+  XLSX.utils.book_append_sheet(wb, sheet([['Referencia', 'Producto', 'Categoría', 'Ubicación', 'Sistema en la ubicación', 'Contado en la ubicación', 'Movimiento', 'Sistema total producto', 'Contado total producto', 'Conflicto', 'Nota']].concat(det), [20, 46, 22, 32, 14, 14, 12, 14, 14, 12, 40]), 'Detalle por ubicación');
+  const nc = []; for (const q of S.quants) if (q.qty > 0 && !counted.has(q.key) && !D.closed.has(q.loc)) { const p = getProd(q.key); nc.push([p.sku, p.name, p.cat, q.loc, q.qty, q.qty * (p.cost || 0)]); }
   nc.sort((a, b) => b[5] - a[5]);
-  XLSX.utils.book_append_sheet(wb, sheet([['Referencia', 'Producto', 'Categoría', 'Ubicación', 'Cantidad sistema', 'Valor']].concat(nc.slice(0, 50000)), [20, 46, 22, 32, 16, 14]), 'Sin contar (ubic abiertas)');
+  XLSX.utils.book_append_sheet(wb, sheet([['Referencia', 'Producto', 'Categoría', 'Ubicación', 'Cantidad sistema', 'Valor']].concat(nc.slice(0, 50000)), [20, 46, 22, 32, 16, 14]), 'Sin contar');
   const nfs = []; for (const r of D.pl.values()) if (r.p.startsWith('NF:')) nfs.push([r.p.slice(3), r.l, r.total, Object.keys(r.by).join(', ')]);
   XLSX.utils.book_append_sheet(wb, sheet([['Código escaneado', 'Ubicación', 'Cantidad', 'Contador']].concat(nfs), [26, 34, 10, 20]), 'No encontrados');
   const bcs = [...D.bc.values()].map(b => { const p = getProd(b.p); return [b.c, p.sku, p.name, b.by]; });
@@ -789,6 +813,7 @@ async function init() {
   $('#chkUno').onchange = e => { S.opt.uno = e.target.checked; saveOpt(); };
   $('#chkAsg').onchange = e => { S.opt.asg = e.target.checked; saveOpt(); };
   $('#chkZeros').onchange = e => { S.opt.zeros = e.target.checked; saveOpt(); };
+  $('#chkZeroOther').onchange = e => { S.opt.zeroOther = e.target.checked; saveOpt(); };
   $('#btnClose').onclick = () => { if (!S.curLoc) return toast('Elige una ubicación', 'err'); const cl = S.D.closed.get(S.curLoc); ev({k: cl ? 'open' : 'close', l: S.curLoc}); toast(cl ? 'Ubicación reabierta' : 'Ubicación cerrada ✔', 'ok'); beep('ok'); renderContar(); };
   ['fLoc', 'fStock', 'fPend'].forEach(id => $('#' + id).addEventListener('input', renderUbic));
   $('#fileIn').onchange = async e => { await loadFiles([...e.target.files]); e.target.value = ''; };
